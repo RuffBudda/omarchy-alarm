@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "id": "io.github.ruffbudda.alarm",
+  "name": "Alarm",
+  "version": "1.0.0",
+  "author": "RuffBudda",
+  "license": "MIT",
+  "description": "Set a silent alarm from the bar. At the set time, all screens show the alarm until you dismiss it or delay it.",
+  "kinds": [
+    "service",
+    "bar-widget"
+  ],
+  "keepLoaded": true,
+  "entryPoints": {
+    "service": "Service.qml",
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "Alarm",
+    "description": "Set a silent alarm from the bar. At the set time, all screens show the alarm until you dismiss it or delay it.",
+    "category": "Productivity",
+    "allowMultiple": false,
+    "defaultSection": "center"
+  }
+}
