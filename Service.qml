@@ -142,7 +142,7 @@ Item {
       required property var modelData
       screen: modelData
 
-      // Give keyboard focus to the active screen.
+      // Give the keyboard focus to the active screen.
       readonly property bool primary: {
         var focused = Hyprland.focusedMonitor
         if (focused) return focused.name === modelData.name
@@ -166,7 +166,7 @@ Item {
         Component.onCompleted: opacity = 1
         Behavior on opacity { NumberAnimation { duration: Commons.Style.duration(180); easing.type: Easing.OutCubic } }
 
-        // Change the brightness slowly while the alarm shows.
+        // Make the background brighter and darker slowly while the alarm shows.
         Rectangle {
           anchors.fill: parent
           color: "#000000"
@@ -185,7 +185,7 @@ Item {
           anchors.fill: parent
           focus: true
           Component.onCompleted: forceActiveFocus()
-          // Esc dismisses the alarm. Block the other keys.
+          // Esc closes the alarm. Block all other keys.
           Keys.onPressed: function(event) {
             if (event.key === Qt.Key_Escape) root.dismiss()
             event.accepted = true

@@ -11,7 +11,7 @@ if [ -e "$state_file" ] || [ -L "$state_file" ] || [ ! -f "$old_file" ]; then
   exit 0
 fi
 
-# Copy the old file before you make the new alarm file visible.
+# Copy the old file before the new alarm file becomes visible.
 copy=$(mktemp -- "$state_dir/.alarm.XXXXXX")
 trap 'rm -f -- "$copy"' EXIT
 cat -- "$old_file" > "$copy"

@@ -5,7 +5,7 @@
   "version": "1.0.0",
   "author": "RuffBudda",
   "license": "MIT",
-  "description": "Set a silent alarm from the bar. At the set time, all screens show the alarm until you dismiss it or delay it.",
+  "description": "Set a silent alarm from the bar. At the set time, all screens show the alarm until you dismiss or snooze it.",
   "kinds": [
     "service",
     "bar-widget"
@@ -17,7 +17,7 @@
   },
   "barWidget": {
     "displayName": "Alarm",
-    "description": "Set a silent alarm from the bar. At the set time, all screens show the alarm until you dismiss it or delay it.",
+    "description": "Set a silent alarm from the bar. At the set time, all screens show the alarm until you dismiss or snooze it.",
     "category": "Productivity",
     "allowMultiple": false,
     "defaultSection": "center"

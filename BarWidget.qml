@@ -40,7 +40,7 @@ Ui.BarWidget {
       popupLoader.setSource(Qt.resolvedUrl("AlarmPanel.qml"), { widget: root })
     if (!popupLoader.item) return
     now = Date.now()
-    // Start with 30 minutes from now. Round up to the next five-minute mark.
+    // Set the start time to 30 minutes from now. Round it up to the next five-minute mark.
     var d = new Date(now + 30 * 60 * 1000)
     d.setMinutes(Math.ceil(d.getMinutes() / 5) * 5, 0, 0)
     setPick(d.getTime())
@@ -48,7 +48,7 @@ Ui.BarWidget {
     popupOpen = true
   }
 
-  // Use tomorrow if the selected time has passed today.
+  // If the selected time has passed today, use the same time tomorrow.
   function pickedEpoch() {
     var d = new Date(now)
     d.setHours(pickHour, pickMinute, 0, 0)
