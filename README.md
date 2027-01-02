@@ -214,10 +214,10 @@ alarms. A missed repeating alarm moves to its next day.
 omarchy plugin remove io.github.ruffbudda.alarm
 ```
 
-The alarm file stays on your computer. To delete it, run:
+The alarm file and the calendars file stay on your computer. To delete them, run:
 
 ```sh
-rm -r ~/.local/state/omarchy-alarm
+rm -r ~/.local/state/omarchy-alarm ~/.config/omarchy-alarm
 ```
 
 ## License
