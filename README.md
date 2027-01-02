@@ -220,6 +220,19 @@ The alarm file and the calendars file stay on your computer. To delete them, run
 rm -r ~/.local/state/omarchy-alarm ~/.config/omarchy-alarm
 ```
 
+## Tests
+
+The alarm rules are in `AlarmLogic.js` and the calendar rules are in
+`CalendarLogic.js`. These files have no QML types. To run the tests, you need
+Node.js:
+
+```sh
+node AlarmLogic.test.cjs
+node CalendarLogic.test.cjs
+```
+
+A test that fails stops the run with an error.
+
 ## License
 
 [MIT](LICENSE)
