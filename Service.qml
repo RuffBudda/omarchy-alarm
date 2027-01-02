@@ -5,6 +5,8 @@ import Quickshell.Wayland
 import Quickshell.Hyprland
 import qs.Commons as Commons
 import qs.Ui as Ui
+import "AlarmLogic.js" as Logic
+import "CalendarLogic.js" as Calendar
 
 Item {
   id: root
@@ -13,17 +15,47 @@ Item {
   property var manifest: null
 
   readonly property string stateDir: Quickshell.env("HOME") + "/.local/state/omarchy-alarm"
-  readonly property int snoozeMinutes: 5
   readonly property int maxNoteLength: 300
   readonly property int maxAlarms: 50
   // Show a missed alarm for up to six hours after its set time.
   readonly property int missedGraceMs: 6 * 60 * 60 * 1000
 
+  // The bar widget sets these values from its settings.
+  property int snoozeMinutes: 5
+  property string sound: ""
+  property bool notify: false
+  property string clock: "auto"
+  // Calendar links (.ics). The bar widget sets calendarSetting from the "calendar" setting.
+  property var calendarSetting: ""
+  readonly property var calendarSources: Calendar.normalizeSources(calendarSetting, Quickshell.env("HOME"))
+  property int calendarLead: 5
+  property int calendarRefresh: 15
+
+  readonly property bool use12h: clock === "12h"
+    || (clock !== "24h" && /a/i.test(Qt.locale(Commons.I18n.formatLocale).timeFormat(Locale.ShortFormat)))
+
   property var alarms: []
   property var ringingAlarms: []
   readonly property bool ringing: ringingAlarms.length > 0
-  readonly property bool armed: alarms.length > 0
-  readonly property var next: armed ? alarms[0] : null
+  // Alarms made from calendar meetings. They are not in the alarm file.
+  property var calendarAlarms: []
+  // The calendar alarms that rang already: [{ id, at }].
+  property var fired: []
+  // Your alarms and the calendar alarms, sorted by time.
+  readonly property var allAlarms: Logic.sortAlarms(alarms.concat(calendarAlarms))
+  readonly property bool armed: allAlarms.length > 0
+  readonly property var next: armed ? allAlarms[0] : null
+
+  // Calendar status, for the panel.
+  property int calendarFailed: 0
+  property bool calendarLoading: false
+  // A meeting rings if it started less than this time ago.
+  readonly property int calendarGraceMs: 15 * 60 * 1000
+  property var calendarCache: ({})
+  property var fetchQueue: []
+  property int fetchFailures: 0
+  property bool fetchAgain: false
+  property string sourcesKey: ""
 
   property bool stateReady: false
   property bool loaded: false
@@ -31,20 +63,31 @@ Item {
 
   Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
 
-  function cleanNote(text) {
-    return String(text || "").replace(/\s+/g, " ").trim().substring(0, maxNoteLength)
-  }
+  function cleanNote(text) { return Logic.cleanNote(text, maxNoteLength) }
 
-  function sorted(list) {
-    return list.slice().sort(function(a, b) { return a.at - b.at })
-  }
-
-  function add(epochMs, text) {
+  function add(epochMs, text, days) {
     var t = Math.floor(Number(epochMs) || 0)
-    if (!loaded || t <= Date.now() || alarms.length >= maxAlarms) return
+    if (!loaded || t <= Date.now() || alarms.length >= maxAlarms) return ""
     var id = String(Date.now()) + "-" + Math.floor(Math.random() * 1e6)
-    alarms = sorted(alarms.concat([{ id: id, at: t, note: cleanNote(text) }]))
+    alarms = Logic.sortAlarms(alarms.concat([{ id: id, at: t, note: cleanNote(text), days: Logic.sortedDays(days) }]))
     save()
+    return id
+  }
+
+  // Replace an alarm. Keep its id.
+  function update(id, epochMs, text, days) {
+    var t = Math.floor(Number(epochMs) || 0)
+    if (!loaded || t <= Date.now()) return false
+    var found = false
+    var list = alarms.map(function(a) {
+      if (a.id !== id) return a
+      found = true
+      return { id: a.id, at: t, note: cleanNote(text), days: Logic.sortedDays(days) }
+    })
+    if (!found) return false
+    alarms = Logic.sortAlarms(list)
+    save()
+    return true
   }
 
   function remove(id) {
@@ -53,29 +96,164 @@ Item {
   }
 
   function dismiss() {
+    if (!ringing) return
     ringingAlarms = []
+    save()
   }
 
+  // Snooze makes one-time copies. A repeating alarm keeps its next time.
   function snooze() {
+    if (!ringing) return
     var later = Date.now() + snoozeMinutes * 60 * 1000
-    var again = ringingAlarms.map(function(a) { return { id: a.id, at: later, note: a.note } })
+    var again = ringingAlarms.map(function(a, i) {
+      return { id: String(Date.now()) + "-s" + i, at: later, note: a.note, days: [] }
+    })
     ringingAlarms = []
-    alarms = sorted(alarms.concat(again))
+    alarms = Logic.sortAlarms(alarms.concat(again))
     save()
   }
 
   function check() {
+    if (!loaded) return
     var now = Date.now()
-    var due = alarms.filter(function(a) { return a.at <= now })
-    if (due.length === 0) return
-    alarms = alarms.filter(function(a) { return a.at > now })
-    ringingAlarms = ringingAlarms.concat(due)
-    save()
+    var due = []
+    var result = Logic.takeDue(alarms, now)
+    if (result) {
+      alarms = result.alarms
+      due = result.due
+    }
+    // Calendar alarms ring one time. Missed meetings go away.
+    var calDue = calendarAlarms.filter(function(a) { return a.at <= now && a.start > now - calendarGraceMs })
+    if (calDue.length > 0) {
+      fired = fired.concat(calDue.map(function(a) { return { id: a.id, at: a.start } }))
+        .filter(function(f) { return f.at >= now - 2 * 86400000 }).slice(-500)
+      due = due.concat(calDue.map(function(a) {
+        return { id: a.id, at: a.start, note: a.note, days: [], calendar: true }
+      }))
+    }
+    var keep = calendarAlarms.filter(function(a) { return a.at > now && a.start > now - calendarGraceMs })
+    if (keep.length !== calendarAlarms.length) calendarAlarms = keep
+    if (due.length > 0) {
+      ringingAlarms = ringingAlarms.concat(due)
+      save()
+      announce(due)
+    }
+    schedule()
   }
+
+  // Make the calendar alarms again from the calendars that are loaded.
+  function rebuildCalendar() {
+    if (!loaded) return
+    var now = Date.now()
+    var meetings = []
+    calendarSources.forEach(function(url) {
+      var cal = calendarCache[url]
+      if (!cal) return
+      try {
+        meetings = meetings.concat(Calendar.occurrences(cal, now - 60 * 60 * 1000, now + 24 * 60 * 60 * 1000))
+      } catch (e) {
+        console.warn("omarchy-alarm: could not read a calendar: " + e)
+      }
+    })
+    var lead = Math.max(0, calendarLead) * 60 * 1000
+    calendarAlarms = Calendar.alarmsFrom(meetings, lead, fired, now, calendarGraceMs)
+      .map(function(a) { a.note = cleanNote(a.note); return a })
+    check()
+  }
+
+  // Load each calendar link, one at a time. Do not write the links to the log:
+  // a calendar link can work as a password.
+  function fetchCalendars() {
+    if (calendarSources.length === 0) return
+    if (fetcher.running || fetchQueue.length > 0) { fetchAgain = true; return }
+    fetchFailures = 0
+    calendarLoading = true
+    fetchQueue = calendarSources.slice()
+    fetchNext()
+  }
+
+  function fetchNext() {
+    if (fetchQueue.length === 0) {
+      calendarLoading = false
+      calendarFailed = fetchFailures
+      rebuildCalendar()
+      if (fetchAgain) { fetchAgain = false; fetchCalendars() }
+      return
+    }
+    fetcher.url = fetchQueue[0]
+    fetcher.command = ["curl", "-fsSL", "--max-time", "30", "--max-filesize", "10485760",
+      "--proto", "=https,http,file", "--proto-redir", "=https,http", "--url", fetcher.url]
+    fetcher.running = true
+  }
+
+  function fetchDone(exitCode, text) {
+    var url = fetchQueue[0]
+    var n = calendarSources.indexOf(url) + 1
+    var ok = false
+    if (exitCode === 0) {
+      try {
+        if (text.indexOf("BEGIN:VCALENDAR") !== -1) {
+          let cache = Object.assign({}, calendarCache)
+          cache[url] = Calendar.parse(text)
+          calendarCache = cache
+          ok = true
+        }
+      } catch (e) {
+        ok = false
+      }
+      if (!ok) console.warn("omarchy-alarm: calendar " + n + " is not an iCalendar file")
+    } else {
+      console.warn("omarchy-alarm: could not load calendar " + n + " (curl exit " + exitCode + ")")
+    }
+    // A calendar that did not load keeps the meetings from its last load.
+    if (!ok) fetchFailures = fetchFailures + 1
+    fetchQueue = fetchQueue.slice(1)
+    fetchNext()
+  }
+
+  onCalendarSourcesChanged: {
+    var key = JSON.stringify(calendarSources)
+    if (key === sourcesKey) return
+    sourcesKey = key
+    var cache = {}
+    calendarSources.forEach(function(url) { if (calendarCache[url]) cache[url] = calendarCache[url] })
+    calendarCache = cache
+    calendarFailed = 0
+    if (calendarSources.length === 0) calendarAlarms = []
+    else fetchCalendars()
+  }
+  onCalendarLeadChanged: rebuildCalendar()
+
+  // Play the sound and send a notification, if the settings ask for them.
+  function announce(due) {
+    if (sound !== "" && !player.running) {
+      player.command = ["pw-play", sound]
+      player.running = true
+    }
+    if (notify) {
+      for (let i = 0; i < due.length; i++)
+        Quickshell.execDetached(["notify-send", "-a", "Alarm", "-u", "critical",
+          due[i].note || strings.t("overlay.label"), hhmm(due[i].at)])
+    }
+  }
+
+  // Wait until the next alarm. Wake at least every 30 seconds, so that a
+  // resume from sleep or a clock change does not cause a late alarm.
+  function schedule() {
+    var list = alarms.concat(calendarAlarms)
+    if (list.length === 0) { tick.stop(); return }
+    var first = list[0].at
+    for (let i = 1; i < list.length; i++) first = Math.min(first, list[i].at)
+    tick.interval = Math.max(50, Math.min(30000, first - Date.now()))
+    tick.restart()
+  }
+
+  onAlarmsChanged: schedule()
+  onCalendarAlarmsChanged: schedule()
 
   function save() {
     if (!loaded) return
-    lastWritten = JSON.stringify({ alarms: alarms }, null, 2) + "\n"
+    lastWritten = Logic.serialize(alarms, ringingAlarms, fired)
     stateFile.setText(lastWritten)
   }
 
@@ -83,41 +261,97 @@ Item {
     loaded = true
     if (raw === lastWritten) return
     lastWritten = raw
-    var list = []
+    var state = { alarms: [], ringing: [], fired: [] }
     try {
-      let data = JSON.parse(raw)
-      // An old file can contain one alarm with no list.
-      let src = Array.isArray(data.alarms) ? data.alarms : (data.at ? [data] : [])
-      for (let i = 0; i < src.length && list.length < maxAlarms; i++) {
-        let t = Math.floor(Number(src[i].at) || 0)
-        if (t <= 0 || t < Date.now() - missedGraceMs) continue
-        list.push({ id: String(src[i].id || (t + "-" + i)), at: t, note: cleanNote(src[i].note) })
-      }
+      state = Logic.parseState(raw, Date.now(), missedGraceMs, maxAlarms, maxNoteLength)
     } catch (e) {
       console.warn("omarchy-alarm: could not read alarm.json: " + e)
     }
-    alarms = sorted(list)
-    check()
+    alarms = state.alarms
+    ringingAlarms = state.ringing
+    fired = state.fired
+    rebuildCalendar()
   }
 
-  function hhmm(ms) { return new Date(ms).toLocaleTimeString(Qt.locale(Commons.I18n.formatLocale), "HH:mm") }
+  // Read a time such as "14:30", "2:30pm", "20m" or "1h30".
+  function parseWhen(text) { return Logic.parseWhen(text, Date.now()) }
 
-  // Check the clock each second while an alarm is set.
+  function formatTime(ms) {
+    return new Date(ms).toLocaleTimeString(Qt.locale(Commons.I18n.formatLocale), use12h ? "h:mm AP" : "HH:mm")
+  }
+
+  // Name the repeat days: "Every day", "Weekdays", or short day names.
+  function daysLabel(days) {
+    var list = Logic.sortedDays(days)
+    if (list.length === 0) return ""
+    if (list.length === 7) return strings.t("repeat.daily")
+    if (Logic.sameDays(list, [1, 2, 3, 4, 5])) return strings.t("repeat.weekdays")
+    if (Logic.sameDays(list, [0, 6])) return strings.t("repeat.weekends")
+    var loc = Qt.locale(Commons.I18n.formatLocale)
+    var first = loc.firstDayOfWeek % 7
+    var names = []
+    for (let i = 0; i < 7; i++) {
+      let d = (first + i) % 7
+      if (list.indexOf(d) !== -1) names.push(loc.dayName(d, Locale.ShortFormat))
+    }
+    return names.join(", ")
+  }
+
+  function hhmm(ms) { return formatTime(ms) }
+
   Timer {
-    interval: 1000
-    repeat: true
-    running: root.armed
-    triggeredOnStart: true
+    id: tick
+    repeat: false
     onTriggered: root.check()
   }
 
+  // Load the calendars again at each refresh time.
+  Timer {
+    interval: Math.max(1, root.calendarRefresh) * 60 * 1000
+    repeat: true
+    running: root.loaded && root.calendarSources.length > 0
+    onTriggered: root.fetchCalendars()
+  }
+
+  Process {
+    id: fetcher
+    property string url: ""
+    stdout: StdioCollector { id: fetchOutput }
+    onExited: function(exitCode) { root.fetchDone(exitCode, fetchOutput.text) }
+  }
+
+  Process {
+    id: player
+    onExited: function(exitCode) {
+      if (exitCode !== 0) console.warn("omarchy-alarm: pw-play could not play " + root.sound + " (exit " + exitCode + ")")
+    }
+  }
+
+  // Make the state folder before the alarm file loads.
   Process {
     running: true
-    command: ["sh", decodeURIComponent(Qt.resolvedUrl("prepare-state.sh").toString().slice(7)), root.stateDir]
+    command: ["mkdir", "-p", "-m", "700", "--", root.stateDir]
     onExited: function(exitCode) {
       if (exitCode === 0) root.stateReady = true
-      else console.warn("omarchy-alarm: could not prepare the alarm file")
+      else console.warn("omarchy-alarm: could not make " + root.stateDir)
     }
+  }
+
+  // Commands: omarchy-shell alarm add "14:30" "Note", list, dismiss, snooze.
+  IpcHandler {
+    target: "alarm"
+    function add(when: string, note: string): string {
+      if (!root.loaded) return "error: the alarm file is not ready"
+      var parsed = root.parseWhen(when)
+      if (!parsed || parsed.rest !== "") return "error: use a time such as 14:30, 2:30pm, 20m or 1h30"
+      if (root.alarms.length >= root.maxAlarms) return "error: too many alarms"
+      return root.add(parsed.at, note, []) !== "" ? "ok " + root.formatTime(parsed.at) : "error: could not add the alarm"
+    }
+    function list(): string {
+      return JSON.stringify({ alarms: root.alarms, calendar: root.calendarAlarms, ringing: root.ringingAlarms })
+    }
+    function dismiss(): string { root.dismiss(); return "ok" }
+    function snooze(): string { root.snooze(); return "ok" }
   }
 
   FileView {
@@ -130,7 +364,10 @@ Item {
     onFileChanged: reload()
     onLoaded: root.load(text())
     onLoadFailed: function(error) {
-      if (root.stateReady && error === FileViewError.FileNotFound) root.loaded = true
+      if (root.stateReady && error === FileViewError.FileNotFound) {
+        root.loaded = true
+        root.rebuildCalendar()
+      }
     }
   }
 
@@ -150,7 +387,9 @@ Item {
       }
       readonly property color alertColor: Commons.Color.urgent || "#d0101c"
       readonly property color alertText: Commons.Util.luminance(alertColor) > 0.23 ? "#000000" : "#ffffff"
-      readonly property bool single: root.ringingAlarms.length === 1
+      readonly property var first: root.ringingAlarms.length > 0 ? root.ringingAlarms[0] : null
+      readonly property var others: root.ringingAlarms.slice(1)
+      readonly property int margin: Math.round(Math.min(width, height) * 0.06)
 
       anchors { top: true; bottom: true; left: true; right: true }
       exclusionMode: ExclusionMode.Ignore
@@ -159,6 +398,7 @@ Item {
       WlrLayershell.namespace: "omarchy-alarm"
       WlrLayershell.keyboardFocus: primary ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
 
+      // The full screen is the theme urgent color.
       Rectangle {
         anchors.fill: parent
         color: win.alertColor
@@ -185,103 +425,129 @@ Item {
           anchors.fill: parent
           focus: true
           Component.onCompleted: forceActiveFocus()
-          // Esc closes the alarm. Block all other keys.
+          // Esc snoozes the alarm. Block all other keys.
+          // Only a click on Dismiss closes the alarm, so a key push by
+          // accident cannot cause a missed alarm.
           Keys.onPressed: function(event) {
-            if (event.key === Qt.Key_Escape) root.dismiss()
+            if (event.key === Qt.Key_Escape && !event.isAutoRepeat) root.snooze()
             event.accepted = true
           }
         }
 
+        Text {
+          anchors.left: parent.left
+          anchors.top: parent.top
+          anchors.margins: win.margin
+          textFormat: Text.PlainText
+          text: strings.t(win.first && win.first.calendar ? "overlay.calendar" : "overlay.label").toUpperCase()
+          color: win.alertText
+          opacity: 0.6
+          font.family: Commons.Style.font.family
+          font.pixelSize: Commons.Style.font.heading
+          font.bold: true
+          font.letterSpacing: Commons.Style.font.heading * 0.3
+        }
+
+        // The time of the alarm, very large. The alarm name is below it.
         Column {
-          anchors.centerIn: parent
-          width: parent.width - Commons.Style.space(96)
-          spacing: Commons.Style.space(20)
+          anchors.left: parent.left
+          anchors.right: parent.right
+          anchors.verticalCenter: parent.verticalCenter
+          anchors.leftMargin: win.margin
+          anchors.rightMargin: win.margin
+          spacing: Math.round(win.height * 0.01)
 
           Text {
             width: parent.width
             textFormat: Text.PlainText
-            horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.NoWrap
             fontSizeMode: Text.HorizontalFit
             minimumPixelSize: Commons.Style.font.display
-            text: strings.t("overlay.title")
+            text: win.first ? root.hhmm(win.first.at) : ""
             color: win.alertText
             font.family: Commons.Style.font.family
-            font.pixelSize: Math.round(win.height * 0.14)
+            font.pixelSize: Math.round(win.height * 0.3)
+            font.bold: true
+            font.letterSpacing: -Math.round(win.height * 0.006)
+          }
+
+          Text {
+            width: parent.width
+            visible: !!win.first && win.first.note !== ""
+            textFormat: Text.PlainText
+            wrapMode: Text.WordWrap
+            maximumLineCount: 2
+            elide: Text.ElideRight
+            text: win.first ? win.first.note : ""
+            color: win.alertText
+            font.family: Commons.Style.font.family
+            font.pixelSize: Math.round(win.height * 0.065)
             font.bold: true
           }
 
-          // Show the notes. For two or more alarms, also show the time of each alarm.
+          // Other alarms that ring at the same time.
           Repeater {
-            model: root.ringingAlarms
+            model: win.others
             Text {
               required property var modelData
               width: parent.width
               textFormat: Text.PlainText
-              horizontalAlignment: Text.AlignHCenter
-              wrapMode: Text.WordWrap
-              maximumLineCount: win.single ? 4 : 2
               elide: Text.ElideRight
-              visible: !win.single || (modelData.note !== "" && modelData.note !== strings.t("overlay.title"))
-              text: win.single ? modelData.note
-                : strings.t("overlay.noteWithTime").arg(root.hhmm(modelData.at)).arg(modelData.note || strings.t("overlay.noNote"))
+              text: strings.t("overlay.other").arg(root.hhmm(modelData.at)).arg(modelData.note || strings.t("overlay.label"))
               color: win.alertText
+              opacity: 0.75
               font.family: Commons.Style.font.family
-              font.pixelSize: Math.round(win.height * (win.single ? 0.045 : 0.03))
+              font.pixelSize: Math.round(win.height * 0.03)
             }
           }
+        }
 
-          Text {
-            width: parent.width
-            textFormat: Text.PlainText
-            horizontalAlignment: Text.AlignHCenter
-            visible: win.single
-            text: win.single ? strings.t("overlay.since").arg(root.hhmm(root.ringingAlarms[0].at)) : ""
-            color: win.alertText
-            opacity: 0.75
-            font.family: Commons.Style.font.family
-            font.pixelSize: Commons.Style.font.displayLarge
+        Text {
+          anchors.left: parent.left
+          anchors.bottom: parent.bottom
+          anchors.margins: win.margin
+          textFormat: Text.PlainText
+          text: strings.t("overlay.hint")
+          color: win.alertText
+          opacity: 0.6
+          font.family: Commons.Style.font.family
+          font.pixelSize: Commons.Style.font.body
+        }
+
+        Row {
+          anchors.right: parent.right
+          anchors.bottom: parent.bottom
+          anchors.margins: win.margin
+          spacing: Commons.Style.space(12)
+
+          Ui.Button {
+            text: strings.t("overlay.snooze").arg(root.snoozeMinutes)
+            foreground: win.alertColor
+            accent: win.alertColor
+            background: win.alertText
+            fontSize: Commons.Style.font.heading
+            horizontalPadding: Commons.Style.space(22)
+            verticalPadding: Commons.Style.space(12)
+            onClicked: root.snooze()
           }
+          Ui.Button {
+            text: strings.t("overlay.dismiss")
+            foreground: win.alertText
+            accent: win.alertText
+            background: Qt.rgba(win.alertText.r, win.alertText.g, win.alertText.b, 0.12)
+            fontSize: Commons.Style.font.heading
+            horizontalPadding: Commons.Style.space(22)
+            verticalPadding: Commons.Style.space(12)
+            onClicked: root.dismiss()
 
-          Item { width: 1; height: Commons.Style.space(16) }
-
-          Row {
-            anchors.horizontalCenter: parent.horizontalCenter
-            spacing: Commons.Style.space(16)
-
-            Ui.Button {
-              text: strings.t("overlay.dismiss")
-              bordered: true
-              foreground: win.alertText
-              accent: win.alertText
-              background: Qt.rgba(1, 1, 1, 0.14)
-              fontSize: Commons.Style.font.heading
-              horizontalPadding: Commons.Style.space(22)
-              verticalPadding: Commons.Style.space(12)
-              onClicked: root.dismiss()
+            // The theme border is too thin on the alarm color. Draw a clear border.
+            Rectangle {
+              anchors.fill: parent
+              color: "transparent"
+              radius: parent.radius
+              border.width: Math.max(2, Math.round(win.height * 0.002))
+              border.color: win.alertText
             }
-            Ui.Button {
-              text: strings.t("overlay.snooze").arg(root.snoozeMinutes)
-              bordered: true
-              foreground: win.alertText
-              accent: win.alertText
-              background: Qt.rgba(1, 1, 1, 0.14)
-              fontSize: Commons.Style.font.heading
-              horizontalPadding: Commons.Style.space(22)
-              verticalPadding: Commons.Style.space(12)
-              onClicked: root.snooze()
-            }
-          }
-
-          Text {
-            width: parent.width
-            textFormat: Text.PlainText
-            horizontalAlignment: Text.AlignHCenter
-            text: strings.t("overlay.hint")
-            color: win.alertText
-            opacity: 0.6
-            font.family: Commons.Style.font.family
-            font.pixelSize: Commons.Style.font.body
           }
         }
       }
