@@ -14,7 +14,7 @@ const wrap = body => ["BEGIN:VCALENDAR","VERSION:2.0",
 const ev = (lines) => ["BEGIN:VEVENT", ...lines, "END:VEVENT"];
 const occ = (ics, a, b) => C.occurrences(C.parse(ics), Z(a), Z(b));
 
-t("Dubai single (Outlook tz name)", () => {
+t("UTC+4 single (Outlook tz name)", () => {
   const r = occ(wrap(ev(["UID:a","SUMMARY:Standup","DTSTART;TZID=Arabian Standard Time:20261231T093000"])), "2026-12-31T00:00Z", "2027-01-01T00:00Z");
   assert.equal(r.length, 1); assert.equal(r[0].start, Z("2026-12-31T05:30Z")); assert.equal(r[0].note, "Standup"); });
 t("Eastern weekly across DST start", () => {
