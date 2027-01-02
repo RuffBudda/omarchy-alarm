@@ -7,7 +7,9 @@ var MAX_DURATION_MIN = 7 * 24 * 60
 function sortedDays(days) {
   var seen = {}
   var out = []
-  var src = Array.isArray(days) ? days : []
+  // A QML list (for example from a Repeater modelData) is not an Array,
+  // but it has a length and indexes. Accept both.
+  var src = days && typeof days === "object" && typeof days.length === "number" ? days : []
   for (var i = 0; i < src.length; i++) {
     var d = Math.floor(Number(src[i]))
     if (d >= 0 && d <= 6 && !seen[d]) { seen[d] = true; out.push(d) }

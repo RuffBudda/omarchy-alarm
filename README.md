@@ -5,7 +5,7 @@
 Alarm is a silent alarm for the Omarchy bar. At the set time, all screens
 show the alarm. The background uses the urgent color of your theme.
 
-![Alarm on the Omarchy bar with an alarm set](preview.png)
+![The alarm panel with alarms and a calendar meeting, and the full-screen alarm](preview.png)
 
 ## Requirements
 
