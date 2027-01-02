@@ -100,7 +100,41 @@ function cleanAlarm(src, index, maxLength) {
   return a
 }
 
-// Read the alarm file. The result: { alarms, ringing, fired }.
+function choiceMap(value) {
+  return value && typeof value === "object" && !Array.isArray(value) ? value : {}
+}
+
+function cleanCalendarChoices(value, nowMs) {
+  var src = choiceMap(value)
+  var series = choiceMap(src.series), one = choiceMap(src.one)
+  var out = { series: {}, one: {} }
+  // From the most recent edit to the oldest. Keep the newest choices at the cap.
+  var ids = Object.keys(series)
+  var kept = []
+  for (var i = ids.length - 1; i >= 0 && kept.length < 300; i--) {
+    var uid = ids[i]
+    if (uid && typeof series[uid] === "boolean") kept.push(uid)
+  }
+  kept.reverse().forEach(function(key) {
+    Object.defineProperty(out.series, key, { value: series[key], enumerable: true, writable: true, configurable: true })
+  })
+  ids = Object.keys(one)
+  kept = []
+  for (var j = ids.length - 1; j >= 0 && kept.length < 500; j--) {
+    var id = ids[j]
+    var entry = choiceMap(one[id])
+    if (id && typeof entry.on === "boolean" && Number.isFinite(entry.start)
+        && entry.start > 0 && entry.start >= nowMs - 2 * 86400000) kept.push(id)
+  }
+  kept.reverse().forEach(function(key) {
+    Object.defineProperty(out.one, key, {
+      value: { on: one[key].on, start: one[key].start }, enumerable: true, writable: true, configurable: true
+    })
+  })
+  return out
+}
+
+// Read the alarm file. The result: { alarms, ringing, fired, calendarChoices }.
 // fired lists the calendar alarms that rang already: [{ id, at }].
 // A missed one-time alarm rings if it is newer than graceMs. Older ones go away.
 // A missed repeating alarm moves to its next time.
@@ -133,7 +167,7 @@ function parseState(raw, nowMs, graceMs, maxAlarms, maxLength) {
     var fat = Math.floor(Number(f && f.at) || 0)
     if (f && typeof f.id === "string" && fat >= nowMs - 2 * 86400000) fired.push({ id: f.id, at: fat })
   }
-  return { alarms: sortAlarms(alarms), ringing: ringing, fired: fired }
+  return { alarms: sortAlarms(alarms), ringing: ringing, fired: fired, calendarChoices: cleanCalendarChoices(data.calendarChoices, nowMs) }
 }
 
 function sortAlarms(list) {
@@ -159,9 +193,10 @@ function takeDue(alarms, nowMs) {
   return { alarms: sortAlarms(keep), due: due }
 }
 
-function serialize(alarms, ringing, fired) {
+function serialize(alarms, ringing, fired, calendarChoices, nowMs) {
   var data = { alarms: alarms, ringing: ringing }
   if (fired && fired.length > 0) data.calendarFired = fired
+  if (calendarChoices) data.calendarChoices = cleanCalendarChoices(calendarChoices, nowMs === undefined ? Date.now() : nowMs)
   return JSON.stringify(data, null, 2) + "\n"
 }
 
@@ -176,5 +211,5 @@ function sameDays(a, b) {
 if (typeof module !== "undefined") module.exports = {
   nextOccurrence: nextOccurrence, parseWhen: parseWhen, parseState: parseState,
   takeDue: takeDue, serialize: serialize, sortedDays: sortedDays, sameDays: sameDays,
-  cleanNote: cleanNote, sortAlarms: sortAlarms
+  cleanCalendarChoices: cleanCalendarChoices, cleanNote: cleanNote, sortAlarms: sortAlarms
 }

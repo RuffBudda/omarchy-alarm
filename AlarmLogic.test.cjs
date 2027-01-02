@@ -68,3 +68,44 @@ t("fired round trip + prune", () => {
   assert.deepEqual(s.fired, [{id:"cal:x@1",at:now-1000}]); });
 t("no fired key when empty", () => assert.ok(!L.serialize([],[],[]).includes("calendarFired")));
 console.log(n, "tests passed (with fired)");
+
+t("calendar choices round trip, validate types, and prune expired instances", () => {
+  const twoDays = 2 * 86400000;
+  const choices = {
+    series: { "series-on": true, "series-off": false, bad: "false", "": true },
+    one: {
+      recent: { on: true, start: now + 1 },
+      boundary: { on: false, start: now - twoDays },
+      expired: { on: false, start: now - twoDays - 1 },
+      badOn: { on: 1, start: now },
+      badStart: { on: true, start: String(now) },
+      missing: { on: true },
+      array: []
+    }
+  };
+  const expected = {
+    series: { "series-on": true, "series-off": false },
+    one: { recent: choices.one.recent, boundary: choices.one.boundary }
+  };
+  const parse = raw => L.parseState(raw, now, G, 50, 300).calendarChoices;
+  assert.deepEqual(parse(JSON.stringify({ calendarChoices: choices })), expected);
+  const serialized = L.serialize([], [], [], choices, now);
+  assert.deepEqual(JSON.parse(serialized).calendarChoices, expected);
+  assert.deepEqual(parse(serialized), expected);
+  assert.deepEqual(parse("{}"), { series: {}, one: {} });
+  assert.deepEqual(parse('{"calendarChoices":{"series":[true],"one":null}}'), { series: {}, one: {} });
+});
+t("calendar choices keep the newest 300 series and 500 instances", () => {
+  const series = Object.fromEntries(Array.from({ length: 310 }, (_, i) => ["s" + i, true]));
+  const one = Object.fromEntries(Array.from({ length: 510 }, (_, i) => ["i" + i, { on: false, start: now }]));
+  const choices = L.parseState(JSON.stringify({ calendarChoices: { series, one } }), now, G, 50, 300).calendarChoices;
+  assert.deepEqual(Object.keys(choices.series), Object.keys(series).slice(-300));
+  assert.deepEqual(Object.keys(choices.one), Object.keys(one).slice(-500));
+});
+t("calendar choices support UIDs that match Object property names", () => {
+  const raw = '{"calendarChoices":{"series":{"__proto__":false,"constructor":true}}}';
+  const choices = L.parseState(raw, now, G, 50, 300).calendarChoices;
+  assert.deepEqual(JSON.parse(L.serialize([], [], [], choices, now)).calendarChoices.series,
+    JSON.parse('{"__proto__":false,"constructor":true}'));
+});
+console.log(n, "tests passed (with calendar choices)");

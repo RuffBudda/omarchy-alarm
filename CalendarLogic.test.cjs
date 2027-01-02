@@ -96,4 +96,49 @@ t("sourceLines reads a private calendars file", () => {
   assert.deepEqual(C.sourceLines(""), []); assert.deepEqual(C.sourceLines(null), []); assert.deepEqual(C.sourceLines(undefined), []);
   assert.deepEqual(C.sourceLines("https://a.example/#frag"), ["https://a.example/#frag"]);
 });
+t("a moved single meeting keeps its UID key and gets a new fired ID", () => {
+  const meeting = start => occ(wrap(ev(["UID:single", "DTSTART:" + start])),
+    "2027-01-01T00:00Z", "2027-02-01T00:00Z")[0];
+  const before = meeting("20270104T100000Z"), after = meeting("20270104T110000Z");
+  assert.equal(before.uid, "single");
+  assert.equal(before.recurring, false);
+  assert.equal(before.key, "single");
+  assert.equal(after.key, before.key);
+  assert.notEqual(after.id, before.id);
+});
+t("repeating keys use the original start, including moved overrides", () => {
+  const master = ev(["UID:repeat", "DTSTART:20270104T100000Z", "RRULE:FREQ=DAILY;COUNT=2"]);
+  const moved = ev(["UID:repeat", "RECURRENCE-ID:20270105T100000Z", "DTSTART:20270105T150000Z"]);
+  const expand = events => occ(wrap(events), "2027-01-01T00:00Z", "2027-02-01T00:00Z");
+  const original = expand(master), updated = expand([...master, ...moved]);
+  assert.deepEqual(updated.map(m => [m.uid, m.recurring, m.key]), [
+    ["repeat", true, "repeat@" + Z("2027-01-04T10:00Z")],
+    ["repeat", true, "repeat@" + Z("2027-01-05T10:00Z")]
+  ]);
+  assert.equal(updated[1].key, original[1].key);
+  assert.equal(updated[1].id, "cal:repeat@" + Z("2027-01-05T15:00Z"));
+});
+t("meeting choice takes precedence over series and default", () => {
+  const meeting = { uid: "repeat", key: "repeat@123" };
+  assert.equal(C.meetingEnabled(meeting, {}, false), false);
+  assert.equal(C.meetingEnabled(meeting, {}, true), true);
+  assert.equal(C.meetingEnabled(meeting, { series: { repeat: true } }, false), true);
+  assert.equal(C.meetingEnabled(meeting, { series: { repeat: false } }, true), false);
+  assert.equal(C.meetingEnabled(meeting, { series: { repeat: true }, one: { "repeat@123": { on: false } } }, true), false);
+  assert.equal(C.meetingEnabled(meeting, { series: { repeat: false }, one: { "repeat@123": { on: true } } }, false), true);
+  assert.equal(C.meetingEnabled({ uid: "constructor", key: "__proto__" }, { series: {}, one: {} }, false), false);
+});
+t("sourceEntries reads labels and keeps URL fragments", () => {
+  const entries = C.sourceEntries("# comment\r\n  https://example.org/#frag\t#  Work # 1  \r\n~/personal.ics\n");
+  assert.deepEqual(entries, [
+    { src: "https://example.org/#frag", label: "Work # 1" },
+    { src: "~/personal.ics", label: "" }
+  ]);
+  assert.deepEqual(C.sourceEntries(undefined), []);
+});
+t("alarmsFrom schedules enabled meetings and skips disabled ones", () => {
+  const now = Z("2027-01-04T09:00Z"), start = now + 3600000;
+  const meetings = [{ id: "off", start, enabled: false }, { id: "on", start, enabled: true }];
+  assert.deepEqual(C.alarmsFrom(meetings, 300000, [], now, 900000).map(a => a.id), ["on"]);
+});
 console.log(n, "tests passed");

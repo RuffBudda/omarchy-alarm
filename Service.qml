@@ -31,11 +31,14 @@ Item {
   property var calendarSetting: ""
   readonly property string calendarsFile: Quickshell.env("HOME") + "/.config/omarchy-alarm/calendars"
   property string calendarsText: ""
+  readonly property var calendarEntries: Calendar.sourceEntries(calendarsText)
   readonly property var calendarSources: Calendar.normalizeSources(
-    Calendar.sourceLines(calendarsText).concat(Calendar.normalizeSources(calendarSetting, Quickshell.env("HOME"))),
+    calendarEntries.map(function(entry) { return entry.src })
+      .concat(Calendar.normalizeSources(calendarSetting, Quickshell.env("HOME"))),
     Quickshell.env("HOME"))
   property int calendarLead: 5
-  property int calendarRefresh: 15
+  property int calendarRefresh: 5
+  property string calendarDefault: "off"
 
   readonly property bool use12h: clock === "12h"
     || (clock !== "24h" && /a/i.test(Qt.locale(Commons.I18n.formatLocale).timeFormat(Locale.ShortFormat)))
@@ -45,6 +48,9 @@ Item {
   readonly property bool ringing: ringingAlarms.length > 0
   // Alarms made from calendar meetings. They are not in the alarm file.
   property var calendarAlarms: []
+  property var calendarMeetings: []
+  property var calendarChoices: ({ series: {}, one: {} })
+  property real lastCalendarFetch: 0
   // The calendar alarms that rang already: [{ id, at }].
   property var fired: []
   // Your alarms and the calendar alarms, sorted by time.
@@ -152,19 +158,72 @@ Item {
     if (!loaded) return
     var now = Date.now()
     var meetings = []
+    var labels = {}
+    var home = Quickshell.env("HOME")
+    calendarEntries.forEach(function(entry) {
+      var url = Calendar.normalizeSources([entry.src], home)[0]
+      if (url && !Object.prototype.hasOwnProperty.call(labels, url)) labels[url] = entry.label
+    })
+    var lead = Math.max(0, calendarLead) * 60 * 1000
+    var seen = {}
+    calendarChoices = Logic.cleanCalendarChoices(calendarChoices, now)
     calendarSources.forEach(function(url) {
       var cal = calendarCache[url]
       if (!cal) return
       try {
-        meetings = meetings.concat(Calendar.occurrences(cal, now - 60 * 60 * 1000, now + 24 * 60 * 60 * 1000))
+        Calendar.occurrences(cal, now - calendarGraceMs, now + 2 * 86400000).forEach(function(m) {
+          if (seen[m.id]) return
+          seen[m.id] = true
+          m.at = m.start - lead
+          m.note = cleanNote(m.note)
+          m.label = labels[url] || ""
+          m.days = []
+          m.calendar = true
+          m.enabled = Calendar.meetingEnabled(m, calendarChoices, calendarDefault === "on")
+          meetings.push(m)
+        })
       } catch (e) {
-        console.warn("omarchy-alarm: could not read a calendar: " + e)
+        console.warn("omarchy-alarm: could not read a calendar")
       }
     })
-    var lead = Math.max(0, calendarLead) * 60 * 1000
-    calendarAlarms = Calendar.alarmsFrom(meetings, lead, fired, now, calendarGraceMs)
-      .map(function(a) { a.note = cleanNote(a.note); return a })
+    calendarMeetings = Logic.sortAlarms(meetings)
+    calendarAlarms = Calendar.alarmsFrom(calendarMeetings, lead, fired, now, calendarGraceMs)
     check()
+  }
+
+  function setMeeting(key, on, entireSeries) {
+    if (!loaded || typeof on !== "boolean") return false
+    var now = Date.now()
+    var meeting = calendarMeetings.find(function(m) { return m.key === key && m.start >= now })
+    if (!meeting) return false
+    var choices = Logic.cleanCalendarChoices(calendarChoices, now)
+    // A single meeting uses its UID so its choice stays when it moves.
+    if (!meeting.recurring || entireSeries) {
+      delete choices.series[meeting.uid]
+      Object.defineProperty(choices.series, meeting.uid, {
+        value: on, enumerable: true, writable: true, configurable: true
+      })
+      if (meeting.recurring) {
+        // Apply the new choice to every instance, including earlier exceptions.
+        Object.keys(choices.one).forEach(function(instanceKey) {
+          if (instanceKey.slice(0, instanceKey.lastIndexOf("@")) === meeting.uid)
+            delete choices.one[instanceKey]
+        })
+      }
+    } else {
+      delete choices.one[key]
+      choices.one[key] = { on: on, start: meeting.start }
+    }
+    calendarChoices = choices
+    save()
+    rebuildCalendar()
+    return true
+  }
+
+  function refreshCalendarOnOpen() {
+    rebuildCalendar()
+    if (!calendarLoading && (lastCalendarFetch === 0 || Date.now() - lastCalendarFetch > 60000))
+      fetchCalendars()
   }
 
   // Load each calendar link, one at a time. Do not write the links to the log:
@@ -182,19 +241,24 @@ Item {
     if (fetchQueue.length === 0) {
       calendarLoading = false
       calendarFailed = fetchFailures
+      if (fetchFailures === 0 && !fetchAgain) lastCalendarFetch = Date.now()
       rebuildCalendar()
       if (fetchAgain) { fetchAgain = false; fetchCalendars() }
       return
     }
-    fetcher.url = fetchQueue[0]
-    fetcher.command = ["curl", "-fsSL", "--max-time", "30", "--max-filesize", "10485760",
-      "--proto", "=https,http,file", "--proto-redir", "=https,http", "--url", fetcher.url]
+    fetcher.command = ["curl", "-fsL", "--max-time", "30", "--max-filesize", "10485760",
+      "--proto", "=https,http,file", "--proto-redir", "=https,http", "--url", fetchQueue[0]]
     fetcher.running = true
   }
 
   function fetchDone(exitCode, text) {
     var url = fetchQueue[0]
     var n = calendarSources.indexOf(url) + 1
+    if (n === 0) {
+      fetchQueue = fetchQueue.slice(1)
+      fetchNext()
+      return
+    }
     var ok = false
     if (exitCode === 0) {
       try {
@@ -219,16 +283,18 @@ Item {
 
   onCalendarSourcesChanged: {
     var key = JSON.stringify(calendarSources)
-    if (key === sourcesKey) return
+    if (key === sourcesKey) { rebuildCalendar(); return }
     sourcesKey = key
     var cache = {}
     calendarSources.forEach(function(url) { if (calendarCache[url]) cache[url] = calendarCache[url] })
     calendarCache = cache
     calendarFailed = 0
-    if (calendarSources.length === 0) calendarAlarms = []
-    else fetchCalendars()
+    lastCalendarFetch = 0
+    rebuildCalendar()
+    fetchCalendars()
   }
   onCalendarLeadChanged: rebuildCalendar()
+  onCalendarDefaultChanged: rebuildCalendar()
 
   // Play the sound and send a notification, if the settings ask for them.
   function announce(due) {
@@ -259,7 +325,7 @@ Item {
 
   function save() {
     if (!loaded) return
-    lastWritten = Logic.serialize(alarms, ringingAlarms, fired)
+    lastWritten = Logic.serialize(alarms, ringingAlarms, fired, calendarChoices)
     stateFile.setText(lastWritten)
   }
 
@@ -267,7 +333,7 @@ Item {
     loaded = true
     if (raw === lastWritten) return
     lastWritten = raw
-    var state = { alarms: [], ringing: [], fired: [] }
+    var state = { alarms: [], ringing: [], fired: [], calendarChoices: { series: {}, one: {} } }
     try {
       state = Logic.parseState(raw, Date.now(), missedGraceMs, maxAlarms, maxNoteLength)
     } catch (e) {
@@ -276,6 +342,7 @@ Item {
     alarms = state.alarms
     ringingAlarms = state.ringing
     fired = state.fired
+    calendarChoices = state.calendarChoices
     rebuildCalendar()
   }
 
@@ -321,7 +388,6 @@ Item {
 
   Process {
     id: fetcher
-    property string url: ""
     stdout: StdioCollector { id: fetchOutput }
     onExited: function(exitCode) { root.fetchDone(exitCode, fetchOutput.text) }
   }
@@ -354,7 +420,12 @@ Item {
       return root.add(parsed.at, note, []) !== "" ? "ok " + root.formatTime(parsed.at) : "error: could not add the alarm"
     }
     function list(): string {
-      return JSON.stringify({ alarms: root.alarms, calendar: root.calendarAlarms, ringing: root.ringingAlarms })
+      var now = Date.now()
+      var meetings = root.calendarMeetings.filter(function(m) { return m.start >= now })
+      return JSON.stringify({ alarms: root.alarms, calendar: meetings, ringing: root.ringingAlarms })
+    }
+    function setMeeting(key: string, on: bool): string {
+      return root.setMeeting(key, on, false) ? "ok" : "error: meeting not found"
     }
     function dismiss(): string { root.dismiss(); return "ok" }
     function snooze(): string { root.snooze(); return "ok" }

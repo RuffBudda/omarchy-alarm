@@ -31,7 +31,11 @@ Ui.BarWidget {
   // One .ics link or path, or a list of them.
   readonly property var calendarSetting: setting("calendar", "")
   readonly property int calendarLead: Math.max(0, Math.min(120, Math.floor(Number(setting("calendarLead", 5))) || 0))
-  readonly property int calendarRefresh: Math.max(5, Math.min(1440, Math.floor(Number(setting("calendarRefresh", 15))) || 15))
+  readonly property int calendarRefresh: {
+    var minutes = Math.floor(Number(setting("calendarRefresh", 5)))
+    return Number.isFinite(minutes) ? Math.max(1, Math.min(1440, minutes)) : 5
+  }
+  readonly property string calendarDefault: setting("calendarDefault", "off") === "on" ? "on" : "off"
   readonly property string clockSetting: {
     var c = String(setting("clock", "auto"))
     return c === "12h" || c === "24h" ? c : "auto"
@@ -45,6 +49,8 @@ Ui.BarWidget {
   Binding { target: root.service; property: "calendarSetting"; value: root.calendarSetting; when: !!root.service }
   Binding { target: root.service; property: "calendarLead"; value: root.calendarLead; when: !!root.service }
   Binding { target: root.service; property: "calendarRefresh"; value: root.calendarRefresh; when: !!root.service }
+
+  Binding { target: root.service; property: "calendarDefault"; value: root.calendarDefault; when: !!root.service }
 
   readonly property bool use12h: service ? service.use12h : false
 
@@ -104,6 +110,7 @@ Ui.BarWidget {
     if (!popupLoader.item) return
     resetForm()
     popupOpen = true
+    if (service) service.refreshCalendarOnOpen()
   }
 
   // Put an alarm in the form, so that the user can change it.

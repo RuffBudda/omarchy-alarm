@@ -279,7 +279,7 @@ function toUtc(dt, zones) {
 }
 
 // Find the meetings that start between fromMs and toMs.
-// The result: [{ id, start, note }], sorted by start.
+// The result is sorted by start. The choice key uses the original start for repeats.
 function occurrences(cal, fromMs, toMs) {
   var zones = cal.zones || {}
   var overrides = {}
@@ -287,13 +287,19 @@ function occurrences(cal, fromMs, toMs) {
     if (e.recurrenceId) overrides[e.uid + "@" + toUtc(e.recurrenceId, zones)] = e
   })
   var out = []
-  function add(e, start) {
+  function add(e, start, originalStart) {
+    var recurring = originalStart !== undefined || !!(e.rule && e.rule.freq)
+    var uid = e.uid || e.summary
+    var key = recurring ? uid + "@" + (originalStart === undefined ? start : originalStart) : uid
     if (start >= fromMs && start <= toMs)
-      out.push({ id: "cal:" + (e.uid || e.summary) + "@" + start, start: start, note: e.summary })
+      out.push({ id: "cal:" + uid + "@" + start, uid: uid, recurring: recurring, key: key, start: start, note: e.summary })
   }
   cal.events.forEach(function(e) {
     if (e.start.date) return
-    if (e.recurrenceId) { if (!e.cancelled) add(e, toUtc(e.start, zones)); return }
+    if (e.recurrenceId) {
+      if (!e.cancelled) add(e, toUtc(e.start, zones), toUtc(e.recurrenceId, zones))
+      return
+    }
     if (e.cancelled) return
     var ex = {}
     e.exdates.forEach(function(d) { ex[d.date ? "d" + d.wall : toUtc({ wall: d.wall, utc: d.utc, tzid: d.tzid || e.start.tzid }, zones)] = true })
@@ -342,14 +348,28 @@ function normalizeSources(value, home) {
 
 // Read the private calendars file: one link or path on each line.
 // A "#" at the start of a line, or after a space, starts a comment.
-function sourceLines(text) {
+function sourceEntries(text) {
   if (typeof text !== "string") return []
   var out = []
   text.split(/\r?\n/).forEach(function(line) {
-    var s = line.replace(/(^|\s)#.*$/, "").trim()
-    if (s !== "") out.push(s)
+    var comment = line.search(/(^|\s)#/)
+    var src = (comment < 0 ? line : line.substring(0, comment)).trim()
+    var label = comment < 0 ? "" : line.substring(line.indexOf("#", comment) + 1).trim()
+    if (src !== "") out.push({ src: src, label: label })
   })
   return out
+}
+
+function sourceLines(text) {
+  return sourceEntries(text).map(function(entry) { return entry.src })
+}
+
+function meetingEnabled(meeting, choices, calendarDefault) {
+  var one = choices && choices.one
+  if (one && Object.prototype.hasOwnProperty.call(one, meeting.key)) return one[meeting.key].on
+  var series = choices && choices.series
+  if (series && Object.prototype.hasOwnProperty.call(series, meeting.uid)) return series[meeting.uid]
+  return calendarDefault === true
 }
 
 // Make alarms from meetings. Each alarm rings leadMs before its meeting.
@@ -361,7 +381,7 @@ function alarmsFrom(meetings, leadMs, fired, nowMs, graceMs) {
   var seen = {}
   var out = []
   meetings.forEach(function(m) {
-    if (done[m.id] || seen[m.id] || m.start <= nowMs - graceMs) return
+    if (m.enabled === false || done[m.id] || seen[m.id] || m.start <= nowMs - graceMs) return
     seen[m.id] = true
     out.push({ id: m.id, at: m.start - leadMs, start: m.start, note: m.note || "", days: [], calendar: true })
   })
@@ -370,6 +390,6 @@ function alarmsFrom(meetings, leadMs, fired, nowMs, graceMs) {
 
 // For node tests. QML ignores this line.
 if (typeof module !== "undefined") module.exports = {
-  sourceLines: sourceLines,
+  sourceEntries: sourceEntries, sourceLines: sourceLines, meetingEnabled: meetingEnabled,
   parse: parse, occurrences: occurrences, normalizeSources: normalizeSources, alarmsFrom: alarmsFrom, toUtc: toUtc, zoneOffset: zoneOffset, parseDateTime: parseDateTime
 }

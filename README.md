@@ -97,7 +97,8 @@ immediately.
 | `notify` | `false` | `true` sends a notification when the alarm rings. |
 | `calendar` | (none) | More calendar links (`.ics`). Use the private file for secret links. Refer to "Calendar alarms". |
 | `calendarLead` | `5` | The alarm rings this number of minutes before the meeting starts. |
-| `calendarRefresh` | `15` | The minutes between two loads of the calendar. The minimum is 5. |
+| `calendarRefresh` | `5` | The minutes between two loads of the calendar. The minimum is 1. |
+| `calendarDefault` | `off` | Set to `on` to turn on alarms for meetings that have no saved choice. |
 
 Examples:
 
@@ -113,7 +114,7 @@ The alarm is silent when `sound` is empty and `notify` is `false`.
 
 ## Calendar alarms
 
-The alarm can ring before each meeting in your calendar. It reads the
+You can set an alarm for a meeting in your calendar. It reads the
 calendar from an iCalendar (`.ics`) link. You do not sign in, and the plugin
 does not use an API. Thus, this also works when your organization does not
 let you sign in to your calendar from other apps.
@@ -164,19 +165,30 @@ You can also use:
 The `calendar` setting also accepts links, with a space between them or as a
 JSON list. The plugin uses the links in the file and in the setting.
 
-To stop the calendar alarms, remove the links from the file.
+To show a name for a calendar, put a space and `#` after its link. Then add
+the name. For example, put `# Work` after the link. The name shows below each
+meeting from that calendar.
+
+To remove a calendar, remove its link from the file or the setting.
 
 ### How calendar alarms work
 
-- The alarm rings `calendarLead` minutes before each meeting starts.
-  The full screen shows **CALENDAR**, the start time and the meeting name.
+- The panel shows the meetings that start in the next 2 days. It puts
+  the meetings in groups by day.
+- Meeting alarms are off by default. Select the bell next to a meeting
+  to turn its alarm on or off.
+- For a meeting that repeats, select **This one** or **Every** followed
+  by the meeting name. Push Esc or click outside the box to cancel.
+- If the alarm is on, it rings `calendarLead` minutes before the meeting
+  starts. The full screen shows **CALENDAR**, the start time and the
+  meeting name.
 - Each meeting rings one time. Snooze makes a usual one-time alarm.
-- The panel shows the meetings of the next 24 hours with **Calendar** below
-  the name. You cannot change or delete them in the panel. Change the meeting
-  in your calendar.
 - All-day events and cancelled meetings do not ring.
-- If the shell starts less than 15 minutes after a meeting started, the alarm
-  rings immediately. Older meetings do not ring.
+- If you turn on an alarm after its set time, it rings immediately.
+  If the shell starts less than 15 minutes after a meeting starts, an
+  alarm that is on can still ring. Older meetings do not ring.
+- The plugin loads the calendars again when you open the panel if the
+  last successful load was more than 60 seconds ago.
 - If a calendar does not load, the panel shows an error. The meetings from the
   last load stay. The log does not show the calendar link.
 - Google and Outlook can take some hours to show a change in the link.
@@ -189,7 +201,8 @@ You can use these commands in a script or in a key binding.
 |---|---|
 | `omarchy-shell shell toggle io.github.ruffbudda.alarm` | Opens or closes the panel. |
 | `omarchy-shell alarm add "14:30" "Call Sam"` | Adds an alarm. Use the same time text as in the panel. |
-| `omarchy-shell alarm list` | Shows the alarms and the calendar alarms as JSON. |
+| `omarchy-shell alarm list` | Shows the alarms and meetings as JSON. Each meeting has a `key` and an `enabled` value. |
+| `omarchy-shell alarm setMeeting "<key>" true` | Turns on the alarm for one meeting. Use `false` to turn it off. |
 | `omarchy-shell alarm snooze` | Snoozes the alarm that shows. |
 | `omarchy-shell alarm dismiss` | Closes the alarm that shows. |
 
