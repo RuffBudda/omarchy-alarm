@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "io.github.ruffbudda.alarm",
   "name": "Alarm",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "author": "RuffBudda",
   "license": "MIT",
   "description": "Set a silent alarm from the bar. At the set time, all screens show the alarm until you dismiss or snooze it.",
