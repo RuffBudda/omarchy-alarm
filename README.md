@@ -95,7 +95,7 @@ immediately.
 | `clock` | `auto` | `12h`, `24h`, or `auto`. `auto` uses the clock of your language. |
 | `sound` | (none) | The full path of a sound file. The alarm plays it one time. |
 | `notify` | `false` | `true` sends a notification when the alarm rings. |
-| `calendar` | (none) | One or more calendar links (`.ics`). Refer to "Calendar alarms". |
+| `calendar` | (none) | More calendar links (`.ics`). Use the private file for secret links. Refer to "Calendar alarms". |
 | `calendarLead` | `5` | The alarm rings this number of minutes before the meeting starts. |
 | `calendarRefresh` | `15` | The minutes between two loads of the calendar. The minimum is 5. |
 
@@ -143,25 +143,28 @@ link (Google: **Reset**; Outlook: **Reset links**).
 
 ### Set the calendar
 
+Put the links in the private file `~/.config/omarchy-alarm/calendars`. Put one
+link or file on each line. A line that starts with `#` is a comment.
+
 ```sh
-omarchy bar set io.github.ruffbudda.alarm calendar "https://calendar.google.com/calendar/ical/.../basic.ics"
+mkdir -p -m 700 ~/.config/omarchy-alarm
+echo "https://calendar.google.com/calendar/ical/.../basic.ics" >> ~/.config/omarchy-alarm/calendars
+chmod 600 ~/.config/omarchy-alarm/calendars
 ```
+
+The plugin reads the file again when you save it. Use this file for the
+links, not the `calendar` setting. The shell keeps its settings in
+`~/.config/omarchy/shell.json`, and that file is often in a dotfiles repo.
 
 You can also use:
 
 - A `webcal://` link. The plugin changes it to `https://`.
 - The path of a file, for example `~/calendar.ics`.
-- More than one calendar. Put a space between the links, or use a JSON list:
 
-```sh
-omarchy bar set io.github.ruffbudda.alarm calendar '["https://first/link.ics", "~/work.ics"]' --json
-```
+The `calendar` setting also accepts links, with a space between them or as a
+JSON list. The plugin uses the links in the file and in the setting.
 
-To stop the calendar alarms, set an empty value:
-
-```sh
-omarchy bar set io.github.ruffbudda.alarm calendar ""
-```
+To stop the calendar alarms, remove the links from the file.
 
 ### How calendar alarms work
 

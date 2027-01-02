@@ -26,8 +26,14 @@ Item {
   property bool notify: false
   property string clock: "auto"
   // Calendar links (.ics). The bar widget sets calendarSetting from the "calendar" setting.
+  // Private links go in calendarsFile. That file is outside the shell settings,
+  // so the links do not go into a dotfiles repo.
   property var calendarSetting: ""
-  readonly property var calendarSources: Calendar.normalizeSources(calendarSetting, Quickshell.env("HOME"))
+  readonly property string calendarsFile: Quickshell.env("HOME") + "/.config/omarchy-alarm/calendars"
+  property string calendarsText: ""
+  readonly property var calendarSources: Calendar.normalizeSources(
+    Calendar.sourceLines(calendarsText).concat(Calendar.normalizeSources(calendarSetting, Quickshell.env("HOME"))),
+    Quickshell.env("HOME"))
   property int calendarLead: 5
   property int calendarRefresh: 15
 
@@ -369,6 +375,16 @@ Item {
         root.rebuildCalendar()
       }
     }
+  }
+
+  FileView {
+    path: root.calendarsFile
+    preload: true
+    watchChanges: true
+    printErrors: false
+    onFileChanged: reload()
+    onLoaded: root.calendarsText = text()
+    onLoadFailed: root.calendarsText = ""
   }
 
   Variants {

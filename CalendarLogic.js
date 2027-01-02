@@ -340,6 +340,18 @@ function normalizeSources(value, home) {
   return out
 }
 
+// Read the private calendars file: one link or path on each line.
+// A "#" at the start of a line, or after a space, starts a comment.
+function sourceLines(text) {
+  if (typeof text !== "string") return []
+  var out = []
+  text.split(/\r?\n/).forEach(function(line) {
+    var s = line.replace(/(^|\s)#.*$/, "").trim()
+    if (s !== "") out.push(s)
+  })
+  return out
+}
+
 // Make alarms from meetings. Each alarm rings leadMs before its meeting.
 // Leave out the alarms that rang already, and meetings that started more
 // than graceMs ago. The result is sorted by alarm time.
@@ -358,5 +370,6 @@ function alarmsFrom(meetings, leadMs, fired, nowMs, graceMs) {
 
 // For node tests. QML ignores this line.
 if (typeof module !== "undefined") module.exports = {
+  sourceLines: sourceLines,
   parse: parse, occurrences: occurrences, normalizeSources: normalizeSources, alarmsFrom: alarmsFrom, toUtc: toUtc, zoneOffset: zoneOffset, parseDateTime: parseDateTime
 }
