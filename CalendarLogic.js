@@ -11,6 +11,9 @@
 var DAY = 86400000
 var WEEKDAYS = ["SU", "MO", "TU", "WE", "TH", "FR", "SA"]
 var MAX_PERIODS = 20000
+// The most steps of repeat expansion for one calendar. A calendar that
+// needs more steps gives its meetings up to that point, and "truncated".
+var EXPANSION_BUDGET = 200000
 
 function unescapeText(v) {
   return String(v).replace(/\\([\\;,nN])/g, function(m, c) {
@@ -280,8 +283,12 @@ function toUtc(dt, zones) {
 
 // Find the meetings that start between fromMs and toMs.
 // The result is sorted by start. The choice key uses the original start for repeats.
-function occurrences(cal, fromMs, toMs) {
+// budget is the most expansion steps for all events together (default
+// EXPANSION_BUDGET). The result has truncated: true when the budget ran out.
+function occurrences(cal, fromMs, toMs, budget) {
   var zones = cal.zones || {}
+  var left = budget > 0 ? budget : EXPANSION_BUDGET
+  var truncated = false
   var overrides = {}
   cal.events.forEach(function(e) {
     if (e.recurrenceId) overrides[e.uid + "@" + toUtc(e.recurrenceId, zones)] = e
@@ -295,7 +302,8 @@ function occurrences(cal, fromMs, toMs) {
       out.push({ id: "cal:" + uid + "@" + start, uid: uid, recurring: recurring, key: key, start: start, note: e.summary })
   }
   cal.events.forEach(function(e) {
-    if (e.start.date) return
+    if (truncated || e.start.date) return
+    if (--left < 0) { truncated = true; return }
     if (e.recurrenceId) {
       if (!e.cancelled) add(e, toUtc(e.start, zones), toUtc(e.recurrenceId, zones))
       return
@@ -315,9 +323,14 @@ function occurrences(cal, fromMs, toMs) {
       rule.untilCheck = function(w) { return toUtc({ wall: w, utc: e.start.utc, tzid: e.start.tzid }, zones) > rule.until.wall }
     }
     // Stop a little after the window, in wall time. 2 days is more than any UTC offset.
-    expandRule(e.start.wall, rule, emit, function(w) { return w > toMs + 2 * DAY })
+    expandRule(e.start.wall, rule, emit, function(w) {
+      if (--left < 0) { truncated = true; return true }
+      return w > toMs + 2 * DAY
+    })
   })
-  return out.sort(function(a, b) { return a.start - b.start })
+  out.sort(function(a, b) { return a.start - b.start })
+  out.truncated = truncated
+  return out
 }
 
 // Read the "calendar" setting: one link or path, a list, or a JSON list.
@@ -340,10 +353,18 @@ function normalizeSources(value, home) {
     if (/^webcals?:\/\//i.test(s)) s = "https://" + s.replace(/^webcals?:\/\//i, "")
     else if (s.indexOf("~/") === 0 && home) s = "file://" + home + s.substring(1)
     else if (s.charAt(0) === "/") s = "file://" + s
-    if (!/^(https?|file):\/\/\S+$/i.test(s)) return
+    // Private links hold a token: plain http is refused.
+    if (!/^(https|file):\/\/\S+$/i.test(s)) return
     if (out.indexOf(s) === -1 && out.length < 10) out.push(s)
   })
   return out
+}
+
+// A curl config line for one link. The link goes to curl on stdin, so it is
+// not in the process arguments. A link with a line break is refused ("").
+function curlConfig(url) {
+  if (typeof url !== "string" || url === "" || /[\r\n]/.test(url)) return ""
+  return 'url = "' + url.replace(/\\/g, "\\\\").replace(/"/g, '\\"') + '"\n'
 }
 
 // Read the private calendars file: one link or path on each line.
@@ -390,6 +411,6 @@ function alarmsFrom(meetings, leadMs, fired, nowMs, graceMs) {
 
 // For node tests. QML ignores this line.
 if (typeof module !== "undefined") module.exports = {
-  sourceEntries: sourceEntries, sourceLines: sourceLines, meetingEnabled: meetingEnabled,
+  sourceEntries: sourceEntries, curlConfig: curlConfig, sourceLines: sourceLines, meetingEnabled: meetingEnabled,
   parse: parse, occurrences: occurrences, normalizeSources: normalizeSources, alarmsFrom: alarmsFrom, toUtc: toUtc, zoneOffset: zoneOffset, parseDateTime: parseDateTime
 }

@@ -162,6 +162,11 @@ You can also use:
 - A `webcal://` link. The plugin changes it to `https://`.
 - The path of a file, for example `~/calendar.ics`.
 
+The plugin loads links that start with `https://` only. It does not load
+`http://` links, and it stops a load that moves to an `http://` address.
+The plugin gives the link to `curl` on its input, not in its command, so
+other programs on the computer do not see the link.
+
 The `calendar` setting also accepts links, with a space between them or as a
 JSON list. The plugin uses the links in the file and in the setting.
 
@@ -189,6 +194,9 @@ To remove a calendar, remove its link from the file or the setting.
   alarm that is on can still ring. Older meetings do not ring.
 - The plugin loads the calendars again when you open the panel if the
   last successful load was more than 60 seconds ago.
+- The plugin reads each calendar in a separate thread, so a large calendar
+  does not stop the shell. For a very large calendar, the plugin stops after
+  a limit and some meetings do not show. The log shows a warning.
 - If a calendar does not load, the panel shows an error. The meetings from the
   last load stay. The log does not show the calendar link.
 - Google and Outlook can take some hours to show a change in the link.

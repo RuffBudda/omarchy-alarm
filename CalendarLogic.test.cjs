@@ -141,4 +141,42 @@ t("alarmsFrom schedules enabled meetings and skips disabled ones", () => {
   const meetings = [{ id: "off", start, enabled: false }, { id: "on", start, enabled: true }];
   assert.deepEqual(C.alarmsFrom(meetings, 300000, [], now, 900000).map(a => a.id), ["on"]);
 });
+t("only https and file links pass; plain http is refused", () => {
+  const N = v => C.normalizeSources(v, "/home/u");
+  assert.deepEqual(N("http://x.com/a.ics"), []);
+  assert.deepEqual(N("HTTP://x.com/a.ics https://x.com/b.ics"), ["https://x.com/b.ics"]);
+  assert.deepEqual(N("file:///tmp/a.ics"), ["file:///tmp/a.ics"]);
+});
+t("curlConfig puts the link in a quoted config line", () => {
+  assert.equal(C.curlConfig("https://a.example/x.ics?k=1&t=2"), 'url = "https://a.example/x.ics?k=1&t=2"\n');
+  assert.equal(C.curlConfig('https://a/"q"\\b'), 'url = "https://a/\\"q\\"\\\\b"\n');
+  assert.equal(C.curlConfig("https://a/x\nurl = \"https://evil\""), "");
+  assert.equal(C.curlConfig(""), ""); assert.equal(C.curlConfig(null), "");
+});
+t("occurrences stops at a total work budget for one calendar", () => {
+  let ics = "BEGIN:VCALENDAR\r\n";
+  for (let i = 0; i < 400; i++)
+    ics += "BEGIN:VEVENT\r\nUID:e" + i + "\r\nSUMMARY:E" + i + "\r\nDTSTART:20000101T090000Z\r\nRRULE:FREQ=DAILY\r\nEND:VEVENT\r\n";
+  ics += "END:VCALENDAR\r\n";
+  const cal = C.parse(ics);
+  const from = Date.parse("2027-01-01T00:00:00Z"), to = from + 2 * 86400000;
+  const t0 = Date.now();
+  const small = C.occurrences(cal, from, to, 5000);
+  assert.ok(Date.now() - t0 < 2000);
+  assert.ok(small.truncated === true);
+  assert.ok(small.length < 400 * 3);
+  const full = C.occurrences(C.parse(ics.replace(/20000101/g, "20261230")), from, to);
+  assert.equal(full.truncated, false);
+  assert.equal(full.length, 400 * 2);
+});
+t("the worker loads CalendarLogic.js with Qt.include, not .import", () => {
+  // A WorkerScript with .import crashed the shell (Qt 6.12), so keep Qt.include.
+  const w = fs.readFileSync(require("path").join(__dirname, "CalendarWorker.js"), "utf8");
+  assert.ok(!/^\s*\.import/m.test(w));
+  assert.ok(/Qt\.include\("CalendarLogic\.js"\)/.test(w));
+  for (const f of ["parse", "occurrences"]) {
+    assert.ok(new RegExp("\\b" + f + "\\(").test(w));
+    assert.equal(typeof C[f], "function");
+  }
+});
 console.log(n, "tests passed");

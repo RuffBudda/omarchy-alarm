@@ -1,4 +1,5 @@
 import QtQuick
+import QtQml.WorkerScript
 import Quickshell
 import Quickshell.Io
 import Quickshell.Wayland
@@ -63,7 +64,11 @@ Item {
   property bool calendarLoading: false
   // A meeting rings if it started less than this time ago.
   readonly property int calendarGraceMs: 15 * 60 * 1000
+  // url -> { meetings }: the meetings of each calendar, from its last load.
+  // The worker finds them from one hour ago to three days ahead.
   property var calendarCache: ({})
+  property int parseToken: 0
+  property var pendingParse: null
   property var fetchQueue: []
   property int fetchFailures: 0
   property bool fetchAgain: false
@@ -168,23 +173,20 @@ Item {
     var seen = {}
     calendarChoices = Logic.cleanCalendarChoices(calendarChoices, now)
     calendarSources.forEach(function(url) {
-      var cal = calendarCache[url]
-      if (!cal) return
-      try {
-        Calendar.occurrences(cal, now - calendarGraceMs, now + 2 * 86400000).forEach(function(m) {
-          if (seen[m.id]) return
-          seen[m.id] = true
-          m.at = m.start - lead
-          m.note = cleanNote(m.note)
-          m.label = labels[url] || ""
-          m.days = []
-          m.calendar = true
-          m.enabled = Calendar.meetingEnabled(m, calendarChoices, calendarDefault === "on")
-          meetings.push(m)
-        })
-      } catch (e) {
-        console.warn("omarchy-alarm: could not read a calendar")
-      }
+      var cached = calendarCache[url]
+      if (!cached || !Array.isArray(cached.meetings)) return
+      cached.meetings.forEach(function(found) {
+        if (found.start < now - calendarGraceMs || found.start > now + 2 * 86400000 || seen[found.id]) return
+        seen[found.id] = true
+        var m = Object.assign({}, found)
+        m.at = m.start - lead
+        m.note = cleanNote(m.note)
+        m.label = labels[url] || ""
+        m.days = []
+        m.calendar = true
+        m.enabled = Calendar.meetingEnabled(m, calendarChoices, calendarDefault === "on")
+        meetings.push(m)
+      })
     })
     calendarMeetings = Logic.sortAlarms(meetings)
     calendarAlarms = Calendar.alarmsFrom(calendarMeetings, lead, fired, now, calendarGraceMs)
@@ -246,8 +248,14 @@ Item {
       if (fetchAgain) { fetchAgain = false; fetchCalendars() }
       return
     }
-    fetcher.command = ["curl", "-fsL", "--max-time", "30", "--max-filesize", "10485760",
-      "--proto", "=https,http,file", "--proto-redir", "=https,http", "--url", fetchQueue[0]]
+    // The link goes to curl on stdin (--config -), not in the arguments: a
+    // calendar link can work as a password. Only https, also for each redirect.
+    var config = Calendar.curlConfig(fetchQueue[0])
+    if (config === "") { fetchDone(-1, ""); return }
+    fetcher.config = config
+    fetcher.stdinEnabled = true
+    fetcher.command = ["curl", "-q", "-fsL", "--max-time", "30", "--max-filesize", "10485760",
+      "--proto", "=https,file", "--proto-redir", "=https", "--config", "-"]
     fetcher.running = true
   }
 
@@ -259,23 +267,44 @@ Item {
       fetchNext()
       return
     }
-    var ok = false
-    if (exitCode === 0) {
-      try {
-        if (text.indexOf("BEGIN:VCALENDAR") !== -1) {
-          let cache = Object.assign({}, calendarCache)
-          cache[url] = Calendar.parse(text)
-          calendarCache = cache
-          ok = true
-        }
-      } catch (e) {
-        ok = false
-      }
-      if (!ok) console.warn("omarchy-alarm: calendar " + n + " is not an iCalendar file")
-    } else {
-      console.warn("omarchy-alarm: could not load calendar " + n + " (curl exit " + exitCode + ")")
+    if (exitCode === 0 && text.indexOf("BEGIN:VCALENDAR") !== -1) {
+      // Read the calendar on the worker thread. parsed() goes on with the queue.
+      const now = Date.now()
+      parseToken = parseToken + 1
+      pendingParse = { token: parseToken, text: text, from: now - 60 * 60 * 1000, to: now + 3 * 86400000 }
+      sendParse()
+      return
     }
-    // A calendar that did not load keeps the meetings from its last load.
+    if (exitCode === 0) console.warn("omarchy-alarm: calendar " + n + " is not an iCalendar file")
+    else console.warn("omarchy-alarm: could not load calendar " + n + " (curl exit " + exitCode + ")")
+    calendarDone(false)
+  }
+
+  // Send the waiting calendar text to the worker when the worker is ready.
+  function sendParse() {
+    if (pendingParse === null || !calendarWorker.ready) return
+    const msg = pendingParse
+    pendingParse = null
+    calendarWorker.sendMessage(msg)
+  }
+
+  function parsed(reply) {
+    if (!reply || reply.token !== parseToken || fetchQueue.length === 0) return
+    var url = fetchQueue[0]
+    var n = calendarSources.indexOf(url) + 1
+    if (reply.ok && n > 0) {
+      let cache = Object.assign({}, calendarCache)
+      cache[url] = { meetings: reply.meetings }
+      calendarCache = cache
+      if (reply.truncated) console.warn("omarchy-alarm: calendar " + n + " is too large; some meetings are left out")
+    } else if (!reply.ok) {
+      console.warn("omarchy-alarm: calendar " + n + " is not an iCalendar file")
+    }
+    calendarDone(reply.ok)
+  }
+
+  // A calendar that did not load keeps the meetings from its last load.
+  function calendarDone(ok) {
     if (!ok) fetchFailures = fetchFailures + 1
     fetchQueue = fetchQueue.slice(1)
     fetchNext()
@@ -388,8 +417,21 @@ Item {
 
   Process {
     id: fetcher
+    property string config: ""
     stdout: StdioCollector { id: fetchOutput }
+    onStarted: {
+      write(config)
+      config = ""
+      stdinEnabled = false
+    }
     onExited: function(exitCode) { root.fetchDone(exitCode, fetchOutput.text) }
+  }
+
+  WorkerScript {
+    id: calendarWorker
+    source: "CalendarWorker.js"
+    onReadyChanged: root.sendParse()
+    onMessage: function(reply) { root.parsed(reply) }
   }
 
   Process {
